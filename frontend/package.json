@@ -11,7 +11,7 @@
     "start": "wrangler dev --config dist/server/wrangler.json",
     "lint": "oxlint",
     "format": "oxfmt",
-    "build:demo": "vite build --config vite.demo.config.ts && cp vercel.demo.json dist-demo/vercel.json",
+    "build:demo": "vite build --config vite.demo.config.ts && node demo/package-hosted.mjs",
     "preview:demo": "vite preview --config vite.demo.config.ts",
     "typecheck:demo": "tsc --project tsconfig.demo.json --noEmit"
   },

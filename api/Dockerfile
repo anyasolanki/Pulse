@@ -11,4 +11,5 @@ RUN pip install --no-cache-dir -r api/requirements-test.txt
 COPY tests /app/tests
 COPY ingestion /app/ingestion
 COPY scripts /app/scripts
+COPY hosted /app/hosted
 CMD ["sh", "-c", "python -m unittest discover -s tests -v && python -m unittest discover -s tests/api -v"]

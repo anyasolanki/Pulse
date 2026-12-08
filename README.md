@@ -2,7 +2,9 @@
 
 Know what's happening before everyone else.
 
-**[Open the public snapshot demo](https://pulse-attention-radar.vercel.app)** — real archived Hacker News observations; no live collection or sign-in required.
+**[Open Pulse](https://pulse-attention-radar.vercel.app)** · **[Explore the archived example](https://pulse-attention-radar.vercel.app/?mode=snapshot)**
+
+The public app uses a small hosted collector and Redis. The original Kafka/Flink/ClickHouse stack remains available locally. Both show collection times and missing-history states.
 
 Pulse is a local prototype for detecting emerging internet topics. It collects Hacker News story observations, preserves history, and ranks stories whose recent attention growth has accelerated. A separate opt-in Reddit collector stores public submission-level metrics for a second source; it is not yet mixed into the HN detector or presented as a cross-source match.
 
@@ -192,7 +194,7 @@ curl 'http://127.0.0.1:8000/v1/reddit/posts'
 
 The Reddit routes are intentionally source-specific for now. A post ID and an HN story ID do not establish that they describe the same topic; cross-source matching needs an explicit evidence rule before it can produce combined alerts.
 
-Run the complete suite (52 analytics/worker tests plus 22 API tests) with Python 3.12 supplied by Docker:
+Run the complete suite (60 analytics/worker/hosted tests plus 22 API tests) with Python 3.12 supplied by Docker:
 
 ```sh
 docker compose run --rm --build --no-deps api-tests
@@ -218,9 +220,35 @@ cd frontend
 npm run build
 ```
 
-## Public portfolio demo
+## Public live radar
 
-A separate static build reuses the Radar and Investigate screens with a frozen, public Hacker News snapshot from September 8, 2026 at 07:18:32 UTC. It includes 102 story investigations, charts, detector explanations, and original observations. Predictions, watchlists, and live reference lookups remain local-app features.
+The public app at [pulse-attention-radar.vercel.app](https://pulse-attention-radar.vercel.app) has its own lightweight read-only backend:
+
+```text
+GitHub Actions (target: every 5 minutes)
+  → Python collector (20 new + 20 top HN stories, deduplicated)
+  → Upstash Redis (90 minutes of observations, reports expire after 2 hours)
+  → Vercel read-only API (60-second CDN cache)
+  → React Radar and Investigate (refreshes every minute)
+```
+
+This path does not run Kafka or Flink in the cloud. The full streaming implementation above remains a separate local deployment. The public service stores only public submission metrics; it has no accounts, predictions, or watchlists.
+
+### Hosted detection and freshness
+
+The hosted version `hn-hosted-15m-v1` compares the last 15 minutes with the preceding 45. It uses a seven-minute sample-boundary/gap tolerance, at least three recent samples and seven baseline samples. A qualifying channel needs twice the baseline rate and at least 15 comments or 30 score points, plus 9 comments or 15 score points above baseline expectation. These are provisional heuristics, not calibrated predictive claims. The local five-minute detector is unchanged.
+
+The hosted attention cards show 15/30/60-minute differences, with actual elapsed times. Charts break across gaps longer than seven minutes. Eligibility requires roughly an hour of continuous history; a newly started collector can show current stories before any qualify. Failed or missing collections do not become zero activity.
+
+GitHub schedules can be delayed or dropped, and GitHub disables scheduled workflows in public repositories after 60 days without repository activity. This is periodic collection with no timing guarantee. The public API labels data older than 15 minutes as delayed. If storage or the collector becomes unavailable, the UI explicitly falls back to the September 8, 2026 example. [The example](https://pulse-attention-radar.vercel.app/?mode=snapshot) is also always selectable. Live investigation links retain their collection cutoff for up to two hours; expired links show a clear error and a path back to Radar.
+
+### Collection and storage safety
+
+The collector uses a 180-second Redis lease, bounded parallel HN requests, deterministic deduplication, and a fenced atomic publication: an expired worker cannot overwrite a newer batch. Failed collection preserves the last good report. Only 90 minutes of observations are retained; all data keys have a two-hour TTL. The public API uses a read-only Redis token and never exposes database credentials. The collector's write token is stored as an encrypted GitHub repository secret.
+
+The database is on the free plan with automatic upgrades disabled. Free-tier limits still apply; hitting a quota can interrupt collection and trigger the example fallback. No paid infrastructure is required for this configuration.
+
+### Build, test, and deploy
 
 ```sh
 cd frontend
@@ -230,13 +258,20 @@ npm run build:demo
 npm run preview:demo -- --host 127.0.0.1
 ```
 
-The output in `frontend/dist-demo` contains only static assets and the public snapshot, so it can run on Vercel Hobby without database credentials or a running collection cluster. To publish a rebuilt demo to the existing Vercel project:
+Local static preview has no serverless API, so it intentionally exercises the example fallback. `frontend/dist-demo` is the deployment artifact and includes a single read-only function in `api/live.mjs`:
 
 ```sh
 npx vercel@latest deploy frontend/dist-demo --prod --project pulse-attention-radar --scope anyasolankis-projects
 ```
 
-The data export is reproducible with `python3 scripts/export_demo.py` while the local ClickHouse history is available. The exporter explicitly selects public observation fields; browser IDs, predictions, watchlists, and credentials are not included. Changing the snapshot date also requires updating the demo date label and `DEMO_AS_OF` in `frontend/lib/demo.ts`.
+Vercel production environment names: `KV_REST_API_URL` and `KV_REST_API_READ_ONLY_TOKEN`. GitHub repository secrets: `PULSE_REDIS_URL` and `PULSE_REDIS_TOKEN`. Never commit their values. The workflow is `.github/workflows/collect-live.yml`, which can also be dispatched manually. To test a batch with the Vercel-managed environment locally:
+
+```sh
+npx vercel@latest env run --project pulse-attention-radar --environment production --scope anyasolankis-projects -- python3 -m hosted.collector
+node --test tests/hosted-api.test.mjs
+```
+
+The archived example can be regenerated with `python3 scripts/export_demo.py` while the local ClickHouse history is available. Changing its date also requires updating the example label and `DEMO_AS_OF` in `frontend/lib/demo.ts`.
 
 ## Stop and restore
 

@@ -19,10 +19,11 @@ RULES = {
 }
 
 
-def evaluate(observations, as_of):
+def evaluate(observations, as_of, rules=None):
     """Evaluate one story. Future samples and duplicate event IDs are excluded."""
+    rules = RULES if rules is None else rules
     end = timestamp(as_of)
-    earliest = end - timedelta(minutes=22)
+    earliest = end - timedelta(minutes=rules['recent_minutes'] + rules['baseline_minutes'], seconds=rules['boundary_tolerance_seconds'])
     by_id = {}
     for row in observations:
         if earliest <= timestamp(row['observed_at']) <= end:
@@ -41,10 +42,10 @@ def evaluate(observations, as_of):
     def exclude(reason):
         result['reason'] = reason
         return result
-    if (end - timestamp(latest['observed_at'])).total_seconds() > RULES['boundary_tolerance_seconds']:
+    if (end - timestamp(latest['observed_at'])).total_seconds() > rules['boundary_tolerance_seconds']:
         return exclude('stale')
-    pivot_target = end - timedelta(minutes=RULES['recent_minutes'])
-    start_target = pivot_target - timedelta(minutes=RULES['baseline_minutes'])
+    pivot_target = end - timedelta(minutes=rules['recent_minutes'])
+    start_target = pivot_target - timedelta(minutes=rules['baseline_minutes'])
     pivots = [row for row in rows if timestamp(row['observed_at']) <= pivot_target]
     starts = [row for row in rows if timestamp(row['observed_at']) <= start_target]
     if not pivots or not starts:
@@ -52,7 +53,7 @@ def evaluate(observations, as_of):
     pivot, start = pivots[-1], starts[-1]
     result['evidence'] = {'baseline_start': start, 'recent_start': pivot, 'latest': latest}
     for row, target in ((start, start_target), (pivot, pivot_target)):
-        if (target - timestamp(row['observed_at'])).total_seconds() > RULES['boundary_tolerance_seconds']:
+        if (target - timestamp(row['observed_at'])).total_seconds() > rules['boundary_tolerance_seconds']:
             return exclude('missing_boundary')
     start_time, pivot_time, latest_time = (timestamp(row['observed_at']) for row in (start, pivot, latest))
     baseline = [row for row in rows if start_time <= timestamp(row['observed_at']) <= pivot_time]
@@ -65,12 +66,12 @@ def evaluate(observations, as_of):
     result['sampling'] = {'baseline_minutes': baseline_minutes, 'recent_minutes': recent_minutes,
                           'baseline_samples': len(baseline), 'recent_samples': len(recent),
                           'max_gap_seconds': max(gaps, default=0)}
-    if max(gaps, default=0) > RULES['max_gap_seconds']:
+    if max(gaps, default=0) > rules['max_gap_seconds']:
         return exclude('sampling_gap')
-    if len(baseline) < RULES['min_baseline_samples'] or len(recent) < RULES['min_recent_samples']:
+    if len(baseline) < rules['min_baseline_samples'] or len(recent) < rules['min_recent_samples']:
         return exclude('sparse_samples')
     priorities = []
-    for name, rule in RULES['channels'].items():
+    for name, rule in rules['channels'].items():
         baseline_change = pivot[name] - start[name]
         recent_change = latest[name] - pivot[name]
         baseline_rate = baseline_change / baseline_minutes
@@ -86,7 +87,7 @@ def evaluate(observations, as_of):
             reasons.append('counter_decreased')
         if recent_change < rule['min_recent_change']:
             reasons.append('low_volume')
-        if multiple < RULES['minimum_rate_multiple']:
+        if multiple < rules['minimum_rate_multiple']:
             reasons.append('not_accelerating')
         if excess < rule['min_excess_change']:
             reasons.append('low_excess')
@@ -108,19 +109,20 @@ def evaluate(observations, as_of):
     return result
 
 
-def detect(observations, as_of):
+def detect(observations, as_of, rules=None, version=VERSION):
+    rules = RULES if rules is None else rules
     groups = defaultdict(list)
     end = timestamp(as_of)
     for row in observations:
-        if end - timedelta(minutes=22) <= timestamp(row['observed_at']) <= end:
+        if end - timedelta(minutes=rules['recent_minutes'] + rules['baseline_minutes'], seconds=rules['boundary_tolerance_seconds']) <= timestamp(row['observed_at']) <= end:
             groups[int(row['story_id'])].append(row)
-    evaluated = [evaluate(groups[story], as_of) for story in sorted(groups)]
+    evaluated = [evaluate(groups[story], as_of, rules) for story in sorted(groups)]
     candidates = sorted((row for row in evaluated if row['status'] == 'candidate'),
                         key=lambda row: (-row['priority'], row['story_id']))
     for rank, row in enumerate(candidates, 1):
         row['rank'] = rank
     return {
-        'detector_version': VERSION, 'as_of': timestamp(as_of).isoformat(), 'rules': RULES,
+        'detector_version': version, 'as_of': timestamp(as_of).isoformat(), 'rules': rules,
         'summary': {'stories_evaluated': len(evaluated), 'candidates': len(candidates),
                     'eligible': sum(row['status'] != 'excluded' for row in evaluated),
                     'exclusions': dict(Counter(row['reason'] for row in evaluated if row['status'] == 'excluded'))},
