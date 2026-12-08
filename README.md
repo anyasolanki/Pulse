@@ -2,6 +2,8 @@
 
 Know what's happening before everyone else.
 
+**[Open the public snapshot demo](https://pulse-attention-radar.vercel.app)** — real archived Hacker News observations; no live collection or sign-in required.
+
 Pulse is a local prototype for detecting emerging internet topics. It collects Hacker News story observations, preserves history, and ranks stories whose recent attention growth has accelerated. A separate opt-in Reddit collector stores public submission-level metrics for a second source; it is not yet mixed into the HN detector or presented as a cross-source match.
 
 ## Data path
@@ -135,7 +137,7 @@ When an investigation opens, Pulse also makes a small, on-demand Wikimedia looku
 
 PostgreSQL stores the small transactional part of Pulse: each browser gets a random local ID, and it can lock one `yes` or `no` call per HN story with a 50–100% confidence choice. The ID stays in that browser’s local storage; there is no account, sync, or public profile yet.
 
-A call asks whether the story will appear in the top ten HN detector candidates at any five-minute check during the next 24 hours. The choice is immutable. When the browser returns after expiry, Pulse evaluates the archived HN observations without reading past the deadline. A result is `unverifiable`, rather than `no`, if collection coverage misses more than 10% of those checks.
+A call asks whether the story will appear in the top ten HN detector candidates at any five-minute check during the next 24 hours. The choice is immutable. A background worker checks for expired calls every 60 seconds and evaluates archived HN observations without reading past the deadline. The browser can also request resolution when it returns. A result is `unverifiable`, rather than `no`, if collection coverage misses more than 10% of those checks.
 
 Open a story in the local frontend, choose **YES** or **NO**, set your confidence, then use **My calls** to see the locked call and any resolved result. The record shows accuracy only for resolved calls and average lead time only for correct YES calls; collection gaps remain separate as `unverifiable`. PostgreSQL starts automatically with `docker compose up -d --build`; its development data is in the `postgres-data` Docker volume. Fresh databases apply the confidence column automatically. For an existing database, apply the additive migration once:
 
@@ -148,6 +150,22 @@ Use **Watch story** in an investigation to save it locally without making a call
 ```sh
 docker compose exec -T postgres psql -U pulse -d pulse < infra/postgres/003_watchlist.sql
 ```
+
+## Background prediction resolution
+
+The `resolution-worker` Compose service processes up to ten expired calls per pass without a browser visit. A PostgreSQL session advisory lock prevents overlapping worker batches. Terminal updates are conditional on `pending`, so a simultaneous browser resolution cannot overwrite an already resolved call. Exceptions leave calls pending for a later pass; logs report counts without observation payloads or connection details.
+
+For existing databases, apply the worker index and start the service:
+
+```sh
+docker compose exec -T postgres psql -U pulse -d pulse < infra/postgres/004_resolution_worker.sql
+docker compose up -d --build resolution-worker
+docker compose logs --tail 30 resolution-worker
+```
+
+A manual single pass is available with `python -m api.resolution_worker --once`. Configure batch size and polling with `--batch-size` (1–100) and `--interval-seconds`. One-shot mode exits nonzero on failed work. The worker finishes its current batch on shutdown, then exits; an interrupted process releases its session lock when PostgreSQL detects the disconnect.
+
+This is a single-batch worker, not a distributed job queue. It rereads evidence for each call. Repeatedly failing calls remain at the front of the due queue, so a full batch of persistent failures can delay later work; dead-letter handling and per-call backoff are future improvements.
 
 ## Reddit source: approval required
 
@@ -174,7 +192,7 @@ curl 'http://127.0.0.1:8000/v1/reddit/posts'
 
 The Reddit routes are intentionally source-specific for now. A post ID and an HN story ID do not establish that they describe the same topic; cross-source matching needs an explicit evidence rule before it can produce combined alerts.
 
-Run the complete suite (45 analytics tests plus 17 API tests) with Python 3.12 supplied by Docker:
+Run the complete suite (52 analytics/worker tests plus 22 API tests) with Python 3.12 supplied by Docker:
 
 ```sh
 docker compose run --rm --build --no-deps api-tests
@@ -199,6 +217,25 @@ The frontend is deliberately local because its live data service runs on this Ma
 cd frontend
 npm run build
 ```
+
+## Public portfolio demo
+
+A separate static build reuses the Radar and Investigate screens with a frozen, public Hacker News snapshot from September 8, 2026 at 07:18:32 UTC. It includes 102 story investigations, charts, detector explanations, and original observations. Predictions, watchlists, and live reference lookups remain local-app features.
+
+```sh
+cd frontend
+npm ci
+npm run build:demo
+npm run preview:demo -- --host 127.0.0.1
+```
+
+The output in `frontend/dist-demo` contains only static assets and the public snapshot, so it can run on Vercel Hobby without database credentials or a running collection cluster. To publish a rebuilt demo to the existing Vercel project:
+
+```sh
+npx vercel@latest deploy frontend/dist-demo --prod --project pulse-attention-radar --scope anyasolankis-projects
+```
+
+The data export is reproducible with `python3 scripts/export_demo.py` while the local ClickHouse history is available. The exporter explicitly selects public observation fields; browser IDs, predictions, watchlists, and credentials are not included. Changing the snapshot date also requires updating the demo date label and `DEMO_AS_OF` in `frontend/lib/demo.ts`.
 
 ## Stop and restore
 
