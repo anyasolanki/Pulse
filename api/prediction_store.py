@@ -1,5 +1,6 @@
 """Small transactional store for local Pulse calls; analytical evidence stays in ClickHouse."""
 import os
+from contextlib import contextmanager
 from uuid import UUID, uuid4
 
 
@@ -60,6 +61,31 @@ def due_for_owner(owner_id, now):
         raise
     except Exception as error:
         raise StoreUnavailable from error
+
+
+@contextmanager
+def resolution_batch(now, limit=10):
+    """Hold a session lock across one bounded worker batch; release on disconnect.
+
+    API resolutions can still race with a worker. resolve() uses a pending-only
+    update so only one caller can persist the terminal outcome.
+    """
+    if not 1 <= limit <= 100:
+        raise ValueError('Batch size must be between 1 and 100')
+    with _connect() as connection:
+        connection.autocommit = True
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT pg_try_advisory_lock(724851902) AS acquired')
+            if not cursor.fetchone()['acquired']:
+                yield []
+                return
+            try:
+                cursor.execute('''SELECT * FROM predictions
+                    WHERE status = 'pending' AND expires_at <= %s
+                    ORDER BY expires_at, id LIMIT %s''', (now, limit))
+                yield [_serialize(row) for row in cursor.fetchall()]
+            finally:
+                cursor.execute('SELECT pg_advisory_unlock(724851902)')
 
 
 def profile_for_owner(owner_id):

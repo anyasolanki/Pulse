@@ -15,6 +15,21 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
+  resolution-worker:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+      target: runtime
+    command: ["python", "-m", "api.resolution_worker"]
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_URL: http://clickhouse:8123
+      POSTGRES_URL: postgresql://pulse:pulse-local@postgres:5432/pulse
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
   api-tests:
     profiles: [tools]
     build:
