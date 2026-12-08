@@ -225,6 +225,7 @@ A separate static build reuses the Radar and Investigate screens with a frozen, 
 ```sh
 cd frontend
 npm ci
+npm run typecheck:demo
 npm run build:demo
 npm run preview:demo -- --host 127.0.0.1
 ```

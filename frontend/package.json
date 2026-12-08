@@ -12,7 +12,8 @@
     "lint": "oxlint",
     "format": "oxfmt",
     "build:demo": "vite build --config vite.demo.config.ts && cp vercel.demo.json dist-demo/vercel.json",
-    "preview:demo": "vite preview --config vite.demo.config.ts"
+    "preview:demo": "vite preview --config vite.demo.config.ts",
+    "typecheck:demo": "tsc --project tsconfig.demo.json --noEmit"
   },
   "dependencies": {
     "react": "19.2.6",
